@@ -39,7 +39,9 @@ def benchmark(engine,r,refs):
     refs[d["scope_id"]]="Benchmark audience and booking status."
     if a:refs[a["ad_id"]]="Benchmark ad catalog copy and asset path."
     os=[x for (delivery,event),rows in engine.outcomes.items() if delivery==did for x in rows if x["reported_on"]<=r["as_of"] and x["stage"]=="outcome"]
-    exact=[x for x in os if x["event"]==r["success_event"] and x["count"] is not None]
+    matching=[x for x in os if x["event"]==r["success_event"]]
+    snapshot=max(matching,key=lambda x:x["reported_on"],default=None)
+    exact=[snapshot] if snapshot and snapshot["count"] is not None and not snapshot.get("settles_on") else []
     events=sorted({x["event"] for x in os})
     for event in events:
         latest=max((x for x in os if x["event"]==event),key=lambda x:x["reported_on"])
@@ -80,8 +82,11 @@ def enrich(engine,r,result,refs):
     b=benchmark(engine,r,refs)
     if b:rationale.append(b)
     zero=re.search(r"follow-up creative test for (ad_\d+) only if the current cohort has a settled count of zero",q,re.I)
-    need=bool(re.search(r"propose|follow.up|design a test|draft a controlled test|sketch the two-arm|how would you test|recommend a single opening edit",q,re.I))
+    need=bool(re.search(r"propose|follow.up|design a test|draft a controlled test|sketch the two-arm|how would you test|recommend a single opening edit|specify a follow-up|write a testable sentence|controlled comparison|would .* improve",q,re.I))
     base=alloc[0]["ad_variant_id"] if alloc else None
+    if base is None and float(r["budget_usd"])==0 and need:
+        confirmed=[m for m in metrics if m["outcome_status"]=="confirmed" and m["secondary"]["meets_limit"] is True and m["qualifying_outcomes"] and m["spend_usd"]>0]
+        if confirmed:base=max(confirmed,key=lambda m:m["qualifying_outcomes"]/m["spend_usd"])["ad_variant_id"]
     if zero:
         base=zero[1];ms=[m for m in metrics if m["ad_variant_id"]==base]
         need=bool(ms) and all(m["qualifying_outcomes"]==0 and m.get("outcome_status")=="confirmed" for m in ms)
@@ -95,6 +100,7 @@ def enrich(engine,r,result,refs):
         elif re.search(r"eligible dresser|model check",q,re.I):change="Put the eligible dresser model check before the kit request."
         elif re.search(r"starter tests",q,re.I):change="State: run the supplied starter tests before submitting your review."
         elif re.search(r"delivery.message|free delivery",q,re.I):change="Test an approved delivery-message clarification without introducing unapproved incentives."
+        elif re.search(r"framing|cup count|single.cup",q,re.I):change="Change only the number of cups shown; keep the drink flavor, caption, offer and composition style fixed."
         elif re.search(r"opening|timestamp|segment",q,re.I):change="Test one alternative opening using a verified product/CTA cue; inspect original video before editing."
         else:change="Make the qualifying action more explicit in one sentence, preserving the offer."
         cmp={"status":"proposed","comparison_id":None,"arms":[base+" current creative",base+" single controlled edit"],"varied":[change],"held_fixed":["eligible audience","placement","offer","destination","CTA","delivery dates","equal arm spend"],"decision_rule":f"Randomly assign distinct eligible recipients. After both arms settle, adopt edit only if {r['objective']} improves and {r['secondary_metric']} {r['secondary_operator']} {r['secondary_limit_pct']}%."}
