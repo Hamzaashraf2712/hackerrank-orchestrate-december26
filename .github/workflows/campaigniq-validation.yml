@@ -42,3 +42,27 @@ jobs:
             build/submission/READINESS.txt
             build/sample/benchmark.json
           retention-days: 3
+      - name: Inspect supplied video frame samples
+        run: |
+          python - <<'PY'
+          import pathlib, subprocess, base64, tempfile
+          from shutil import which
+          if not which('ffmpeg'):
+              print('ffmpeg unavailable; no frames extracted')
+              raise SystemExit(0)
+          paths = [p for p in pathlib.Path('dataset/media').rglob('*.mp4') if any(x in str(p) for x in ('starbucks/','red-bull/','barnes-and-noble/','coastal-quietcomfort'))]
+          with tempfile.TemporaryDirectory() as tmp:
+              for p in sorted(paths)[:10]:
+                  f = pathlib.Path(tmp)/'sheet.jpg'
+                  cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-i',str(p),'-t','12','-vf','fps=1,scale=144:144:force_original_aspect_ratio=decrease,pad=144:144:(ow-iw)/2:(oh-ih)/2,tile=4x3','-frames:v','1','-q:v','5',str(f)]
+                  try:
+                      subprocess.run(cmd,check=True,timeout=30)
+                      if f.exists():
+                          print('FRAME_SHEET_BEGIN '+str(p))
+                          enc=base64.b64encode(f.read_bytes()).decode()
+                          for i in range(0,len(enc),3000): print('FRAME_SHEET_DATA '+enc[i:i+3000])
+                          print('FRAME_SHEET_END')
+                          f.unlink()
+                  except (subprocess.SubprocessError,OSError) as exc:
+                      print('Frame extraction failed:',p,exc)
+          PY
