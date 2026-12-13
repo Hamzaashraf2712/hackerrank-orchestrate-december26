@@ -191,6 +191,8 @@ def signed_approval(engine,a,deliveries,notes,cutoff):
     active=[n for n in notes if not n["reason"].lower().startswith(("preliminary","next booking","provisional"))]
     for n in active:
         reason=n["reason"]
+        if "accepts exactly one image" in reason.lower() and len([x for x in path.splitlines() if x.strip()])!=1:
+            return False,reason
         if "Telugu body copy" in reason:
             return any("\u0c00"<=c<="\u0c7f" for c in copy),reason
         if "only the English body copy" in reason:
