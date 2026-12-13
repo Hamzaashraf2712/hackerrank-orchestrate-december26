@@ -12,6 +12,7 @@ from collections import defaultdict
 from pathlib import Path
 from campaigniq_comparisons import reconstruct
 from campaigniq_rules import current_notes, finance_notes, booking_price, shared_cap, enrich
+from campaigniq_creative import approval, creative_evidence
 
 HEADER = "case_id,allocations_json,unallocated_budget_usd,decision_metrics_json,creative_recommendations_json,comparisons_json,evidence_refs_json,rationale".split(",")
 OPS = {"<=": lambda a,b:a<=b, ">=": lambda a,b:a>=b, "<": lambda a,b:a<b, ">":lambda a,b:a>b, "=":lambda a,b:a==b, "==":lambda a,b:a==b}
@@ -78,6 +79,11 @@ class Engine:
         explicit_full=bool(re.search(r"one more \$[\d.]+ block|full-budget alternatives",q,re.I))
         indivisible=bool(re.search(r"no partial blocks|at most one complete block",q,re.I))
         shared_ads, shared_limit=shared_cap(q,cutoff)
+        approved_ads, approval_cue=approval(self,r)
+        has_clearance=False
+        if approved_ads is not None:
+            refs[r["case_id"]]="Request including required creative cue: "+approval_cue
+            if not approved_ads: issues.append("No unambiguous catalog match for required creative cue.")
         if complex_note and not (indivisible or explicit_full or re.search(r"reference extract|signed .*quote",q,re.I)): issues.append("Request-specific terms require review; baseline does not establish all special constraints.")
         for s in self.scopes.get((r["case_id"],),[]):
             sid=s["scope_id"]; refs[sid]="Scope eligibility and maximum spend."
@@ -115,6 +121,10 @@ class Engine:
                    "primary":{"name":objective,"value":round(primary,4) if primary is not None else None,"unit":unit,"status":ps},
                    "secondary":{"name":r["secondary_metric"],"value":round(rate,4) if rate is not None else None,"unit":"percent","status":ss,"operator":operator,"limit":limit,"meets_limit":passed}}
                 metrics.append(m)
+                if approved_ads is not None and ad not in approved_ads: continue
+                if re.search(r"clearance|assignment audit",q,re.I):
+                    if not any(re.search(r"only cleared render|signed.*clearance",n["reason"],re.I) for n in notes): continue
+                    has_clearance=True
                 if not s["eligible"] or passed is not True or os!="confirmed" or count is None or count<minimum or spend<=0: continue
                 cap=min(budget,s["max_spend_usd"] if s["max_spend_usd"] is not None else 0)
                 # Latest applicable limit per field, conservatively using minimum for same-date conflicts.
@@ -160,6 +170,7 @@ class Engine:
         # Rank eligible placements; capacity and total-budget checks remain explicit.
         # Do not recommend partial rollout for complex, unimplemented booking constraints.
         supported_special=(indivisible or explicit_full or bool(re.search(r"reference extract|signed .*quote",q,re.I))) and not re.search(r"placement approval|clearance|assignment audit",q,re.I)
+        supported_special=supported_special or bool(approved_ads) or has_clearance
         shared_used=0
         if not complex_note or supported_special:
             for score,ad,sid,cap,scope_cap in sorted(candidates,key=lambda x:(-x[0],x[1],x[2])):
@@ -177,7 +188,10 @@ class Engine:
                 "rationale":"Baseline: prioritize confirmed qualifying outcome yield or positive net value, require settled secondary metric to pass, and respect visible scope/ad caps. "+("Review required: "+" ".join(issues) if issues else "No unsupported spending allocated.")}
         recs,proposed,detail,extra=enrich(self,r,result,refs)
         issues.extend(extra)
-        result["creative_recommendations_json"]=recs
+        visual_recs, visual_messages=creative_evidence(self,r,result,refs)
+        result["creative_recommendations_json"]=recs+visual_recs
+        if visual_messages: detail+=" "+" ".join(visual_messages)
+        if approval_cue and approved_ads: detail+=" Current allocation is filtered by the required catalog cue: "+approval_cue+"."
         result["comparisons_json"].extend(proposed)
         result["evidence_refs_json"]=[{"source_id":k,"detail":v} for k,v in sorted(refs.items())]
         if detail: result["rationale"]=detail+" "+result["rationale"]
