@@ -139,6 +139,8 @@ def main():
     a.report.parent.mkdir(parents=True,exist_ok=True);a.report.write_text(json.dumps(report,indent=2),encoding="utf-8")
     fails=sum(bool(x["errors"]) for x in report)
     print(f"Independent structural audit: {len(report)-fails}/{len(report)} records without detected structural violations. Not an official score.")
+    for entry in report:
+        if entry["errors"]:print("AUDIT ERROR",entry["case_id"],"; ".join(entry["errors"]))
     raise SystemExit(1 if fails else 0)
 
 if __name__=="__main__":main()
