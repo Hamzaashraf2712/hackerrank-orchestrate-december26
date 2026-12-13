@@ -4,6 +4,7 @@ from file names. Video segment statistics do not establish scene content.
 """
 import re
 from pathlib import Path
+from campaigniq_media_catalog import still_detail, video_frames, served_frames
 
 OBSERVATIONS={
 "apple-watch-series-12-1413050974101019.jpg":"Two close-up Apple Watch views show the red heart-rate display and green rear sensor; headline describes heart-rate sensing and the lower label identifies Watch Series 12.",
@@ -71,11 +72,19 @@ def creative_evidence(engine,r,result,refs):
         relevant.update(m["ad_variant_id"] for m in result["decision_metrics_json"] if m["outcome_status"]=="confirmed")
     for ad in sorted(relevant):
         a=engine.ads.get(ad,{})
-        path=a.get("media_path",""); detail=OBSERVATIONS.get(Path(path).name)
+        path=a.get("media_path",""); detail=OBSERVATIONS.get(Path(path).name) or still_detail(path) if path.lower().endswith(".jpg") else None
         if detail:
             refs[path]="Direct inspection of supplied still: "+detail
             recs.append({"ad_variant_id":ad,"element":"observed still","reference":path,"source_id":path,"proposed_change":"Preserve this visual for the approved current treatment: "+detail})
         ds=[d for s in engine.scopes.get((r["case_id"],),[]) for d in engine.deliveries.get((s["scope_id"],),[]) if d["ad_id"]==ad and d["delivery_date"]<=cutoff]
+        if path.lower().endswith(".mp4"):
+            vf=served_frames(engine,ds,cutoff,path)
+            verified_window=bool(vf)
+            if not vf: vf=video_frames(path)
+            if vf:
+                detail="; ".join(f"{t:.2f}s: {d}" for t,d in vf)
+                refs[path]=("Observed frames inside reported delivery window: " if verified_window else "Master asset sampled frames; served-window match unestablished: ")+detail
+                recs.append({"ad_variant_id":ad,"element":"observed video cue","reference":path,"source_id":path,"proposed_change":("Preserve approved served cue: " if verified_window else "Master asset observations for future review, not proof of served content: ")+detail})
         if re.search(r"opening|timestamp|segment|video",q,re.I):
             segments=[v for d in ds for v in engine.segments.get((d["delivery_id"],),[]) if v["reported_on"]<=cutoff and v["playbacks_at_start"]>0 and v["cta_clicks"] is not None]
             if segments:
@@ -89,5 +98,8 @@ def creative_evidence(engine,r,result,refs):
                     for v in (first,best):refs[v["segment_report_id"]]=f"Delivery {did}, {fmt(v)}, CTA clicks {v['cta_clicks']} / starting playbacks {v['playbacks_at_start']}."
                     messages.append(f"{ad}/{did}: opening {fmt(first)} gives {100*first['cta_clicks']/first['playbacks_at_start']:.2f} CTA clicks per 100 starts; strongest measured segment {fmt(best)} gives {100*best['cta_clicks']/best['playbacks_at_start']:.2f}.")
                     if best!=first:
-                        recs.append({"ad_variant_id":ad,"element":"video opening experiment","reference":fmt(best),"source_id":best["segment_report_id"],"proposed_change":"Test the measured segment as an alternative opening while keeping the rest of the creative fixed. Segment engagement is not proof of incremental outcomes; inspect scene and approval before release."})
+                        frames=video_frames(path,best["segment_start_ms"]/1000,best["segment_end_ms"]/1000)
+                        cue="; ".join(f"{t:.2f}s: {d}" for t,d in frames)
+                        if cue: refs[path]="Sampled video frame evidence: "+cue
+                        recs.append({"ad_variant_id":ad,"element":"video opening experiment","reference":fmt(best),"source_id":best["segment_report_id"],"proposed_change":"Test the measured segment as an alternative opening while keeping the rest of the creative fixed. "+cue+" Segment engagement is not proof of incremental outcomes; verify release approval."})
     return recs,messages
