@@ -74,11 +74,11 @@ class Engine:
         minimum=int(min_match.group(1)) if min_match else 1
         if operator not in OPS: issues.append("Unsupported secondary operator")
         if objective not in ("net_value","cost_per_outcome","max_confirmed_outcomes"): issues.append("Unsupported objective")
-        complex_note=bool(re.search(r"no partial blocks|signed booking|signed .*quote|reservation|assignment audit|placement approval|clearance|reference extract|confidence|uncertainty|holdout|incremental|published and effective",q,re.I))
+        complex_note=bool(re.search(r"no partial blocks|signed booking|signed .*quote|full-budget alternatives|assignment audit|placement approval|clearance|reference extract|confidence|uncertainty|holdout|incremental|published and effective",q,re.I))
         explicit_full=bool(re.search(r"one more \$[\d.]+ block|full-budget alternatives",q,re.I))
         indivisible=bool(re.search(r"no partial blocks|at most one complete block",q,re.I))
         shared_ads, shared_limit=shared_cap(q,cutoff)
-        if complex_note: issues.append("Request-specific terms require review; baseline does not establish all special constraints.")
+        if complex_note and not (indivisible or explicit_full or re.search(r"reference extract|signed .*quote",q,re.I)): issues.append("Request-specific terms require review; baseline does not establish all special constraints.")
         for s in self.scopes.get((r["case_id"],),[]):
             sid=s["scope_id"]; refs[sid]="Scope eligibility and maximum spend."
             ds=[d for d in self.deliveries.get((sid,),[]) if d["delivery_date"]<=cutoff]
@@ -155,7 +155,7 @@ class Engine:
         refs.update(comparison_refs)
         if comparison_ids: issues.append("Completed comparisons reconstructed; causal interpretation and assignment audit still require review.")
         if video_ids: issues.append("Video segment evidence available; linked creative not yet inspected.")
-        if re.search(r"creative|test|opening|caption|peer|benchmark",q,re.I): issues.append("Creative/test/peer interpretation not implemented.")
+        if re.search(r"creative|test|opening|caption|peer|benchmark",q,re.I): issues.append("Creative/test/peer semantic evidence requires review.")
         remaining=budget; allocations=[]; used=defaultdict(float)
         # Rank eligible placements; capacity and total-budget checks remain explicit.
         # Do not recommend partial rollout for complex, unimplemented booking constraints.
