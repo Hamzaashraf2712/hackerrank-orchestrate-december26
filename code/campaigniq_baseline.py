@@ -13,6 +13,7 @@ from pathlib import Path
 from campaigniq_comparisons import reconstruct
 from campaigniq_rules import current_notes, finance_notes, booking_price, shared_cap, enrich
 from campaigniq_creative import approval, creative_evidence
+from campaigniq_media_catalog import signed_approval
 
 HEADER = "case_id,allocations_json,unallocated_budget_usd,decision_metrics_json,creative_recommendations_json,comparisons_json,evidence_refs_json,rationale".split(",")
 OPS = {"<=": lambda a,b:a<=b, ">=": lambda a,b:a>=b, "<": lambda a,b:a<b, ">":lambda a,b:a>b, "=":lambda a,b:a==b, "==":lambda a,b:a==b}
@@ -120,10 +121,17 @@ class Engine:
                 m={"ad_variant_id":ad,"scope":{"scope_id":sid},"spend_usd":spend,"qualifying_outcomes":count,"outcome_status":os,"secondary_numerator":num,"secondary_denominator":den,
                    "primary":{"name":objective,"value":round(primary,4) if primary is not None else None,"unit":unit,"status":ps},
                    "secondary":{"name":r["secondary_metric"],"value":round(rate,4) if rate is not None else None,"unit":"percent","status":ss,"operator":operator,"limit":limit,"meets_limit":passed}}
+                signed_ok, signed_reason=signed_approval(self,a,deliveries,notes,cutoff)
+                if signed_ok is not None:
+                    m["placement_approved"]=signed_ok
+                    m["placement_reason"]=signed_reason
+                    refs[ad]="Catalog asset/copy checked against current signed placement terms."
                 metrics.append(m)
+                if signed_ok is False: continue
+                if signed_ok is True: has_clearance=True
                 if approved_ads is not None and ad not in approved_ads: continue
                 if re.search(r"clearance|assignment audit",q,re.I):
-                    if not any(re.search(r"only cleared render|signed.*clearance",n["reason"],re.I) for n in notes): continue
+                    if signed_ok is not True and not any(re.search(r"only cleared render|signed.*clearance",n["reason"],re.I) for n in notes): continue
                     has_clearance=True
                 if not s["eligible"] or passed is not True or os!="confirmed" or count is None or count<minimum or spend<=0: continue
                 cap=min(budget,s["max_spend_usd"] if s["max_spend_usd"] is not None else 0)
@@ -164,7 +172,7 @@ class Engine:
         comparisons, comparison_refs = reconstruct(self, r)
         refs.update(comparison_refs)
         if comparison_ids: issues.append("Completed comparisons reconstructed; causal interpretation and assignment audit still require review.")
-        if video_ids: issues.append("Video segment evidence available; linked creative not yet inspected.")
+        if video_ids: issues.append("Video segments require served-window and semantic review; sampled visual evidence is included where available.")
         if re.search(r"creative|test|opening|caption|peer|benchmark",q,re.I): issues.append("Creative/test/peer semantic evidence requires review.")
         remaining=budget; allocations=[]; used=defaultdict(float)
         # Rank eligible placements; capacity and total-budget checks remain explicit.
@@ -192,6 +200,9 @@ class Engine:
         result["creative_recommendations_json"]=recs+visual_recs
         if visual_messages: detail+=" "+" ".join(visual_messages)
         if approval_cue and approved_ads: detail+=" Current allocation is filtered by the required catalog cue: "+approval_cue+"."
+        for m in metrics:
+            if m.get("placement_approved") is not None:
+                detail+=f" {m['ad_variant_id']} placement approval: {m['placement_approved']}; {m['placement_reason']}"
         result["comparisons_json"].extend(proposed)
         result["evidence_refs_json"]=[{"source_id":k,"detail":v} for k,v in sorted(refs.items())]
         if detail: result["rationale"]=detail+" "+result["rationale"]
