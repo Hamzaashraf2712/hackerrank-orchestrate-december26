@@ -43,18 +43,18 @@ jobs:
             build/sample/benchmark.json
           retention-days: 3
       - name: Inspect supplied video frame samples
+        continue-on-error: true
         run: |
+          python -m pip install --disable-pip-version-check imageio-ffmpeg==0.6.0
           python - <<'PY'
           import pathlib, subprocess, base64, tempfile
-          from shutil import which
-          if not which('ffmpeg'):
-              print('ffmpeg unavailable; no frames extracted')
-              raise SystemExit(0)
+          import imageio_ffmpeg
+          ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
           paths = [p for p in pathlib.Path('dataset/media').rglob('*.mp4') if any(x in str(p) for x in ('starbucks/','red-bull/','barnes-and-noble/','coastal-quietcomfort'))]
           with tempfile.TemporaryDirectory() as tmp:
               for p in sorted(paths)[:10]:
                   f = pathlib.Path(tmp)/'sheet.jpg'
-                  cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-i',str(p),'-t','12','-vf','fps=1,scale=144:144:force_original_aspect_ratio=decrease,pad=144:144:(ow-iw)/2:(oh-ih)/2,tile=4x3','-frames:v','1','-q:v','5',str(f)]
+                  cmd=[ffmpeg,'-hide_banner','-loglevel','error','-y','-i',str(p),'-t','12','-vf','fps=1,scale=144:144:force_original_aspect_ratio=decrease,pad=144:144:(ow-iw)/2:(oh-ih)/2,tile=4x3','-frames:v','1','-q:v','5',str(f)]
                   try:
                       subprocess.run(cmd,check=True,timeout=30)
                       if f.exists():
