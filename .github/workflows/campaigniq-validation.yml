@@ -20,7 +20,20 @@ jobs:
         run: python code/campaigniq_baseline.py --requests sample_marketing_requests.csv --out build/sample
       - name: Audit worked examples
         run: python code/campaigniq_evaluate.py --requests sample_marketing_requests.csv --output build/sample/baseline_output.csv --report build/sample/audit.json
+      - name: Benchmark against worked answers
+        run: python code/campaigniq_benchmark.py
       - name: Full dataset
         run: python code/campaigniq_baseline.py --out build/scored
       - name: Independent scored audit
         run: python code/campaigniq_evaluate.py --output build/scored/baseline_output.csv --report build/scored/audit.json
+      - name: Package candidate artifacts
+        run: python code/campaigniq_package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: campaigniq-candidate-not-final
+          path: |
+            build/submission/code.zip
+            build/submission/output.csv
+            build/submission/READINESS.txt
+            build/sample/benchmark.json
+          retention-days: 3
