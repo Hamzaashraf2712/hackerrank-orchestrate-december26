@@ -1,0 +1,26 @@
+name: CampaignIQ validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/campaigniq-agent]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile Python
+        run: python -m compileall -q code
+      - name: Worked examples
+        run: python code/campaigniq_baseline.py --requests sample_marketing_requests.csv --out build/sample
+      - name: Audit worked examples
+        run: python code/campaigniq_evaluate.py --requests sample_marketing_requests.csv --output build/sample/baseline_output.csv --report build/sample/audit.json
+      - name: Full dataset
+        run: python code/campaigniq_baseline.py --out build/scored
+      - name: Independent scored audit
+        run: python code/campaigniq_evaluate.py --output build/scored/baseline_output.csv --report build/scored/audit.json
