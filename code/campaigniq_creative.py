@@ -72,10 +72,13 @@ def creative_evidence(engine,r,result,refs):
         relevant.update(m["ad_variant_id"] for m in result["decision_metrics_json"] if m["outcome_status"]=="confirmed")
     for ad in sorted(relevant):
         a=engine.ads.get(ad,{})
-        path=a.get("media_path",""); detail=OBSERVATIONS.get(Path(path).name) or still_detail(path) if path.lower().endswith(".jpg") else None
-        if detail:
-            refs[path]="Direct inspection of supplied still: "+detail
-            recs.append({"ad_variant_id":ad,"element":"observed still","reference":path,"source_id":path,"proposed_change":"Preserve this visual for the approved current treatment: "+detail})
+        paths=[p.strip() for p in a.get("media_path","").splitlines() if p.strip()]
+        for path in paths:
+            detail=(OBSERVATIONS.get(Path(path).name) or still_detail(path)) if path.lower().endswith(".jpg") else None
+            if detail:
+                refs[path]="Direct inspection of supplied still: "+detail
+                recs.append({"ad_variant_id":ad,"element":"observed still","reference":path,"source_id":path,"proposed_change":"Preserve this visual when approved for the placement: "+detail})
+        path=next((p for p in paths if p.lower().endswith(".mp4")),"")
         ds=[d for s in engine.scopes.get((r["case_id"],),[]) for d in engine.deliveries.get((s["scope_id"],),[]) if d["ad_id"]==ad and d["delivery_date"]<=cutoff]
         if path.lower().endswith(".mp4"):
             vf=served_frames(engine,ds,cutoff,path)
