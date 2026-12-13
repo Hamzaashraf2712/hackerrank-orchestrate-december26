@@ -10,6 +10,7 @@ import re
 import sqlite3
 from collections import defaultdict
 from pathlib import Path
+from campaigniq_comparisons import reconstruct
 
 HEADER = "case_id,allocations_json,unallocated_budget_usd,decision_metrics_json,creative_recommendations_json,comparisons_json,evidence_refs_json,rationale".split(",")
 OPS = {"<=": lambda a,b:a<=b, ">=": lambda a,b:a>=b, "<": lambda a,b:a<b, ">":lambda a,b:a>b, "=":lambda a,b:a==b, "==":lambda a,b:a==b}
@@ -127,11 +128,13 @@ class Engine:
                 elif objective in ("cost_per_outcome","max_confirmed_outcomes"): score=count/spend
                 else: continue
                 if score>0 and cap>0: candidates.append((score,ad,sid,cap,s["max_spend_usd"]))
-        if comparison_ids: issues.append("Completed A/B comparisons need assigned-arm analysis: "+", ".join(sorted(comparison_ids)))
+        comparisons, comparison_refs = reconstruct(self, r)
+        refs.update(comparison_refs)
+        if comparison_ids: issues.append("Completed comparisons reconstructed; causal interpretation and assignment audit still require review.")
         if video_ids: issues.append("Video segment evidence available; linked creative not yet inspected.")
         if re.search(r"creative|test|opening|caption|peer|benchmark",q,re.I): issues.append("Creative/test/peer interpretation not implemented.")
         remaining=budget; allocations=[]; used=defaultdict(float)
-        # One winner per scope by default; capacity and total-budget checks remain explicit.
+        # Rank eligible placements; capacity and total-budget checks remain explicit.
         # Do not recommend partial rollout for complex, unimplemented booking constraints.
         if not complex_note or (explicit_full and terms and objective=="net_value" and not re.search(r"reservation|signed booking|clearance|approval",q,re.I)):
             for score,ad,sid,cap,scope_cap in sorted(candidates,key=lambda x:(-x[0],x[1],x[2])):
@@ -142,7 +145,7 @@ class Engine:
                 remaining=round(remaining-amount,2); used[sid]+=amount
                 if explicit_full: break
         result={"case_id":r["case_id"],"allocations_json":allocations,"unallocated_budget_usd":remaining,"decision_metrics_json":metrics,
-                "creative_recommendations_json":[],"comparisons_json":[],"evidence_refs_json":[{"source_id":k,"detail":v} for k,v in sorted(refs.items())],
+                "creative_recommendations_json":[],"comparisons_json":comparisons,"evidence_refs_json":[{"source_id":k,"detail":v} for k,v in sorted(refs.items())],
                 "rationale":"Baseline: prioritize confirmed qualifying outcome yield or positive net value, require settled secondary metric to pass, and respect visible scope/ad caps. "+("Review required: "+" ".join(issues) if issues else "No unsupported spending allocated.")}
         if abs(sum(x["allocation_usd"] for x in allocations)+remaining-budget)>0.005: raise ValueError("budget mismatch")
         return result,issues
