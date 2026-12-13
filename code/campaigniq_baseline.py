@@ -11,6 +11,7 @@ import sqlite3
 from collections import defaultdict
 from pathlib import Path
 from campaigniq_comparisons import reconstruct
+from campaigniq_rules import current_notes, finance_notes, booking_price, shared_cap, enrich
 
 HEADER = "case_id,allocations_json,unallocated_budget_usd,decision_metrics_json,creative_recommendations_json,comparisons_json,evidence_refs_json,rationale".split(",")
 OPS = {"<=": lambda a,b:a<=b, ">=": lambda a,b:a>=b, "<": lambda a,b:a<b, ">":lambda a,b:a>b, "=":lambda a,b:a==b, "==":lambda a,b:a==b}
@@ -75,6 +76,8 @@ class Engine:
         if objective not in ("net_value","cost_per_outcome","max_confirmed_outcomes"): issues.append("Unsupported objective")
         complex_note=bool(re.search(r"no partial blocks|signed booking|signed .*quote|reservation|assignment audit|placement approval|clearance|reference extract|confidence|uncertainty|holdout|incremental|published and effective",q,re.I))
         explicit_full=bool(re.search(r"one more \$[\d.]+ block|full-budget alternatives",q,re.I))
+        indivisible=bool(re.search(r"no partial blocks|at most one complete block",q,re.I))
+        shared_ads, shared_limit=shared_cap(q,cutoff)
         if complex_note: issues.append("Request-specific terms require review; baseline does not establish all special constraints.")
         for s in self.scopes.get((r["case_id"],),[]):
             sid=s["scope_id"]; refs[sid]="Scope eligibility and maximum spend."
@@ -99,12 +102,16 @@ class Engine:
                 rate=100*num/den if num is not None and den else None
                 os=status(ors,count); ss=status(srs,rate)
                 passed=OPS[operator](rate,limit) if rate is not None and ss=="confirmed" and operator in OPS else None
-                value=terms.get(ad,common_value)
+                notes=current_notes(self,sid,ad,cutoff)
+                value=terms.get(ad,finance_notes(notes))
+                if value is None: value=common_value
+                if len({x["window_days"] for x in srs if x is not None})>1: passed=None; ss="partial_window"
+                for note in notes: refs[note["limit_id"]]="Latest visible effective terms: "+note["reason"]
                 if objective=="cost_per_outcome": primary=spend/count if count else None; unit="USD"
                 elif objective=="max_confirmed_outcomes": primary=count; unit="count"
                 else: primary=count*(value-incentive)-spend if count is not None and value is not None else None; unit="USD"
                 ps=os if primary is not None or os=="pending" else "unavailable"
-                m={"ad_variant_id":ad,"scope":{"scope_id":sid},"spend_usd":spend,"qualifying_outcomes":count,
+                m={"ad_variant_id":ad,"scope":{"scope_id":sid},"spend_usd":spend,"qualifying_outcomes":count,"outcome_status":os,"secondary_numerator":num,"secondary_denominator":den,
                    "primary":{"name":objective,"value":round(primary,4) if primary is not None else None,"unit":unit,"status":ps},
                    "secondary":{"name":r["secondary_metric"],"value":round(rate,4) if rate is not None else None,"unit":"percent","status":ss,"operator":operator,"limit":limit,"meets_limit":passed}}
                 metrics.append(m)
@@ -120,6 +127,22 @@ class Engine:
                         for x in current: refs[x["limit_id"]]="Applicable ad limit at cutoff."
                         bound=min(x[field] for x in current)
                         cap=min(cap,bound if field=="max_spend_usd" else bound*spend/count)
+                if shared_limit is not None and ad in shared_ads: cap=min(cap,shared_limit)
+                if indivisible or explicit_full:
+                    price=booking_price(notes) if indivisible else budget
+                    if price is None or price<=0 or price>cap+1e-8: continue
+                    units=math.floor(price*count/spend+1e-10)
+                    m["projected_qualifying_outcomes"]=units
+                    m["booking_price_usd"]=price
+                    if objective=="net_value":
+                        if value is None: continue
+                        _,net=project_net(price,spend,count,value,incentive)
+                        m["projected_net_value_usd"]=net
+                        m["contribution_per_outcome_usd"]=value
+                        score=net
+                    else: score=units
+                    if score>0: candidates.append((score,ad,sid,price,s["max_spend_usd"]))
+                    continue
                 if objective=="net_value":
                     if value is None: continue
                     score=count*(value-incentive)/spend-1
@@ -136,17 +159,28 @@ class Engine:
         remaining=budget; allocations=[]; used=defaultdict(float)
         # Rank eligible placements; capacity and total-budget checks remain explicit.
         # Do not recommend partial rollout for complex, unimplemented booking constraints.
-        if not complex_note or (explicit_full and terms and objective=="net_value" and not re.search(r"reservation|signed booking|clearance|approval",q,re.I)):
+        supported_special=(indivisible or explicit_full or bool(re.search(r"reference extract|signed .*quote",q,re.I))) and not re.search(r"placement approval|clearance|assignment audit",q,re.I)
+        shared_used=0
+        if not complex_note or supported_special:
             for score,ad,sid,cap,scope_cap in sorted(candidates,key=lambda x:(-x[0],x[1],x[2])):
                 if explicit_full and cap+1e-8<budget: continue
                 amount=floor_cents(min(remaining,cap,scope_cap-used[sid]))
+                if shared_limit is not None and ad in shared_ads: amount=floor_cents(min(amount,shared_limit-shared_used))
+                if indivisible and abs(amount-cap)>0.005: continue
                 if amount<=0 or (explicit_full and amount+1e-8<budget): continue
                 allocations.append({"ad_variant_id":ad,"scope":{"scope_id":sid},"allocation_usd":amount})
                 remaining=round(remaining-amount,2); used[sid]+=amount
-                if explicit_full: break
+                if ad in shared_ads: shared_used+=amount
+                if explicit_full or indivisible: break
         result={"case_id":r["case_id"],"allocations_json":allocations,"unallocated_budget_usd":remaining,"decision_metrics_json":metrics,
                 "creative_recommendations_json":[],"comparisons_json":comparisons,"evidence_refs_json":[{"source_id":k,"detail":v} for k,v in sorted(refs.items())],
                 "rationale":"Baseline: prioritize confirmed qualifying outcome yield or positive net value, require settled secondary metric to pass, and respect visible scope/ad caps. "+("Review required: "+" ".join(issues) if issues else "No unsupported spending allocated.")}
+        recs,proposed,detail,extra=enrich(self,r,result,refs)
+        issues.extend(extra)
+        result["creative_recommendations_json"]=recs
+        result["comparisons_json"].extend(proposed)
+        result["evidence_refs_json"]=[{"source_id":k,"detail":v} for k,v in sorted(refs.items())]
+        if detail: result["rationale"]=detail+" "+result["rationale"]
         if abs(sum(x["allocation_usd"] for x in allocations)+remaining-budget)>0.005: raise ValueError("budget mismatch")
         return result,issues
 
@@ -157,12 +191,12 @@ def main():
     if a.limit is not None: requests=requests[:a.limit]
     seen=set(); report=[]
     with (a.out/"baseline_output.csv").open("w",encoding="utf-8",newline="") as f,(a.out/"baseline_trace.jsonl").open("w",encoding="utf-8") as trace:
-        w=csv.DictWriter(f,fieldnames=HEADER);w.writeheader()
+        w=csv.DictWriter(f,fieldnames=HEADER,lineterminator="\n");w.writeheader()
         for r in requests:
             if r["case_id"] in seen: raise ValueError("duplicate case id")
             seen.add(r["case_id"]); result,issues=engine.solve(r)
             trace.write(json.dumps({"request":r,"decision":result,"limitations":issues},ensure_ascii=False)+"\n")
-            w.writerow({k:json.dumps(v,ensure_ascii=False) if k.endswith("_json") else v for k,v in result.items()})
+            w.writerow({k:json.dumps(v,ensure_ascii=False,separators=(",",":"),allow_nan=False) if k.endswith("_json") else v for k,v in result.items()})
             report.append({"case_id":r["case_id"],"verdict":"review_required" if issues else "structural_checks_only","issues":issues})
     (a.out/"baseline_review.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(f"Processed {len(seen)} requests; {sum(bool(x['issues']) for x in report)} flagged for review. Not a final submission.")
