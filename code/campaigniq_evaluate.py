@@ -20,7 +20,7 @@ def load_csv(path):
 def audit(root, requests, output):
     con=sqlite3.connect(":memory:")
     con.row_factory=sqlite3.Row
-    for alias in ("case_scopes","delivery_report","outcome_reports","secondary_reports","ad_limits","ads"):
+    for alias in ("case_scopes","delivery_report","outcome_reports","secondary_reports","ad_limits","ads","ab_tests","video_segment_metrics"):
         con.execute("ATTACH DATABASE ? AS "+alias,((root/(alias+".sqlite")).resolve().as_uri()+"?mode=ro",))
     results=[]
     by_id=defaultdict(list)
@@ -37,6 +37,56 @@ def audit(root, requests, output):
             if list(row)!=HEADER: errors.append("Incorrect header")
             parsed={k:json.loads(row[k]) for k in HEADER if k.endswith("_json")}
             if not all(isinstance(v,list) and all(isinstance(x,dict) for x in v) for v in parsed.values()): raise ValueError("JSON fields must be arrays of objects")
+            # Independently check that every cited database identifier exists and was visible.
+            source_tables={
+                "scope_":("case_scopes","scope_id",None),
+                "delivery_":("delivery_report","delivery_id","delivery_date"),
+                "outcome-report_":("outcome_reports","report_id","reported_on"),
+                "secondary-report_":("secondary_reports","report_id","reported_on"),
+                "ad-limit_":("ad_limits","limit_id","reported_on"),
+                "ab-test_":("ab_tests","comparison_id","reported_on"),
+                "video-segment_":("video_segment_metrics","segment_report_id","reported_on"),
+                "ad_":("ads","ad_id",None)
+            }
+            cited=set()
+            for ref in parsed["evidence_refs_json"]:
+                source=ref["source_id"];cited.add(source)
+                if source==cid:continue
+                if source.startswith(("media/","campaign_briefs/")):
+                    target=(root/source).resolve()
+                    if root.resolve() not in target.parents or not target.is_file():errors.append("Missing asset/brief citation "+source)
+                    continue
+                mapping=next((v for prefix,v in source_tables.items() if source.startswith(prefix)),None)
+                if mapping is None:errors.append("Unknown citation "+source);continue
+                table,field,day=mapping
+                sql=f"SELECT 1 FROM {table}.{table} WHERE {field}=?"
+                args=[source]
+                if day:sql+=" AND "+day+"<=?";args.append(cutoff)
+                if table=="ad_limits":sql+=" AND effective_on<=?";args.append(cutoff)
+                if not select(sql,args):errors.append("Absent or post-cutoff citation "+source)
+            for m in parsed["decision_metrics_json"]:
+                sid=m["scope"]["scope_id"];ad=m["ad_variant_id"]
+                if sid not in cited:errors.append("Missing metric scope evidence "+sid)
+                ds=select("SELECT * FROM delivery_report.delivery_report WHERE scope_id=? AND ad_id=? AND delivery_date<=?",(sid,ad,cutoff))
+                if not ds:errors.append("No metric delivery "+sid+"/"+ad);continue
+                spend=sum(d["spend_usd"] for d in ds)
+                os=[];ss=[]
+                for d in ds:
+                    os.extend([next(iter(select("SELECT * FROM outcome_reports.outcome_reports WHERE delivery_id=? AND event=? AND stage='outcome' AND reported_on<=? ORDER BY reported_on DESC LIMIT 1",(d["delivery_id"],req["success_event"],cutoff))),None)])
+                    ss.extend([next(iter(select("SELECT * FROM secondary_reports.secondary_reports WHERE delivery_id=? AND metric=? AND reported_on<=? ORDER BY reported_on DESC LIMIT 1",(d["delivery_id"],req["secondary_metric"],cutoff))),None)])
+                count=sum(x["count"] for x in os) if all(x is not None and x["count"] is not None for x in os) else None
+                num=sum(x["numerator"] for x in ss) if all(x is not None and x["numerator"] is not None for x in ss) else None
+                den=sum(x["denominator"] for x in ss) if all(x is not None and x["denominator"] is not None for x in ss) else None
+                def eq(a,b,tol=.011):
+                    return a is None and b is None or a is not None and b is not None and abs(float(a)-float(b))<=tol
+                if not eq(m.get("spend_usd"),spend) or not eq(m.get("qualifying_outcomes"),count):errors.append("Metric spend/outcome mismatch "+sid+"/"+ad)
+                rate=100*num/den if num is not None and den else None
+                if not eq(m["secondary"]["value"],rate):errors.append("Secondary rate mismatch "+sid+"/"+ad)
+                if req["objective"]=="cost_per_outcome" and not eq(m["primary"]["value"],spend/count if count else None):errors.append("CPA mismatch "+sid+"/"+ad)
+                if req["objective"]=="max_confirmed_outcomes" and not eq(m["primary"]["value"],count):errors.append("Outcome count mismatch "+sid+"/"+ad)
+                if any(x is not None and x["settles_on"] for x in os) and m.get("outcome_status")!="pending":errors.append("Unsettled outcome misclassified "+sid+"/"+ad)
+                for report in os+ss:
+                    if report is not None and report["report_id"] not in cited:errors.append("Missing metric report citation "+report["report_id"])
             unallocated=float(row["unallocated_budget_usd"])
             if not math.isfinite(unallocated) or unallocated<0: errors.append("Invalid unallocated budget")
             total=unallocated; per_scope=defaultdict(float); per_ad=defaultdict(float)
@@ -49,7 +99,9 @@ def audit(root, requests, output):
                 scopes=select("SELECT * FROM case_scopes.case_scopes WHERE scope_id=? AND case_id=?",(sid,cid))
                 if not scopes or scopes[0]["eligible"]!=1: errors.append("Ineligible scope "+sid)
                 elif scopes[0]["max_spend_usd"] is not None and amount>scopes[0]["max_spend_usd"]+0.005: errors.append("Scope cap exceeded "+sid)
+            metric_map={(m["scope"]["scope_id"],m["ad_variant_id"]):m for m in parsed["decision_metrics_json"]}
             for (sid,ad), amount in per_ad.items():
+                if metric_map.get((sid,ad),{}).get("placement_approved") is False:errors.append("Funded variant rejected by served-media approval "+ad)
                 if not select("SELECT 1 FROM ads.ads WHERE ad_id=? AND campaign_id=? AND ad_source='campaign'",(ad,req["campaign_id"])): errors.append("Wrong campaign/peer ad "+ad)
                 ds=select("SELECT * FROM delivery_report.delivery_report WHERE scope_id=? AND ad_id=? AND delivery_date<=?",(sid,ad,cutoff))
                 if not ds: errors.append("No historical delivery "+sid+"/"+ad);continue
