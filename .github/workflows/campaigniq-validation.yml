@@ -42,8 +42,3 @@ jobs:
             build/submission/READINESS.txt
             build/sample/benchmark.json
           retention-days: 3
-      - uses: actions/upload-artifact@v4
-        with:
-          name: campaigniq-public-inputs-review
-          path: dataset/
-          retention-days: 1
